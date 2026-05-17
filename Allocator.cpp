@@ -246,19 +246,42 @@ std::pair<Web, Web> Allocator::splitWeb(const Web& w) {
     std::sort(sorted.begin(), sorted.end());
     size_t mid = sorted.size() / 2;
 
+    auto carveDefsUses = [&](Web& half) {
+        // Preserve any original defs/uses that fall in this half's line range.
+        for (int d : w.defLines) if (half.lines.count(d)) half.defLines.insert(d);
+        for (int u : w.useLines) if (half.lines.count(u)) half.useLines.insert(u);
+    };
+
     Web lower;
     lower.id = w.id;                               // keeps original ID
     lower.varName = w.varName;
     for (size_t i = 0; i < mid; ++i) lower.lines.insert(sorted[i]);
-    lower.defLine = *lower.lines.begin();
-    lower.useLine = *lower.lines.rbegin();
+    carveDefsUses(lower);
+    // Synthetic boundary use: at the split point we'd insert a store-to-memory.
+    lower.useLines.insert(*lower.lines.rbegin());
+    // Synthetic def at the first line if no real def fell in this half.
+    if (lower.defLines.empty()) lower.defLines.insert(*lower.lines.begin());
 
     Web upper;
     upper.id = -1;                                 // caller assigns
     upper.varName = w.varName;
     for (size_t i = mid; i < sorted.size(); ++i) upper.lines.insert(sorted[i]);
-    upper.defLine = *upper.lines.begin();
-    upper.useLine = *upper.lines.rbegin();
+    carveDefsUses(upper);
+    // Synthetic boundary def: at the upper half's start we'd insert a load.
+    upper.defLines.insert(*upper.lines.begin());
+    if (upper.useLines.empty()) upper.useLines.insert(*upper.lines.rbegin());
+
+    // Synthesize one constituent LiveRange per half so the writer can emit them.
+    auto makeRange = [](const Web& half) {
+        LiveRange r;
+        r.varName  = half.varName;
+        r.lines    = half.lines;
+        r.defLines = half.defLines;
+        r.useLines = half.useLines;
+        return r;
+    };
+    lower.ranges.push_back(makeRange(lower));
+    upper.ranges.push_back(makeRange(upper));
 
     return {lower, upper};
 }
@@ -269,6 +292,9 @@ AllocResult Allocator::allocateSplitting(std::vector<Web> webs,
                                          int maxSplits,
                                          std::vector<Web>* outWebs) {
     AllocResult best = allocateBasic(webs, g, N);
+    // The webs list must always match the AllocResult — if we keep an
+    // earlier result, we must also keep the webs snapshot that produced it.
+    std::vector<Web> bestWebs = webs;
 
     auto countSpills = [](const AllocResult& r) {
         int s = 0;
@@ -277,7 +303,7 @@ AllocResult Allocator::allocateSplitting(std::vector<Web> webs,
     };
 
     if (countSpills(best) == 0) {
-        if (outWebs) *outWebs = webs;
+        if (outWebs) *outWebs = bestWebs;
         return best;
     }
 
@@ -290,18 +316,17 @@ AllocResult Allocator::allocateSplitting(std::vector<Web> webs,
 
         // Split the web.
         auto [lower, upper] = splitWeb(webs[candidate]);
-        // Replace candidate with `lower` in-place; append `upper` as a new web.
         webs[candidate] = lower;
         upper.id = static_cast<int>(webs.size());
         webs.push_back(upper);
-        alreadySplit.push_back(true);              // don't re-split the new half
+        alreadySplit.push_back(true);
 
-        // Rebuild the interference graph from scratch — simplest and correct.
         g = WebBuilder::buildInterferenceGraph(webs);
 
         AllocResult attemptResult = allocateBasic(webs, g, N);
         if (countSpills(attemptResult) < countSpills(best)) {
             best = attemptResult;
+            bestWebs = webs;
         }
         if (countSpills(attemptResult) == 0) {
             if (outWebs) *outWebs = webs;
@@ -309,7 +334,7 @@ AllocResult Allocator::allocateSplitting(std::vector<Web> webs,
         }
     }
 
-    if (outWebs) *outWebs = webs;
+    if (outWebs) *outWebs = bestWebs;
     return best;
 }
 

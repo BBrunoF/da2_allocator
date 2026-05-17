@@ -62,7 +62,7 @@ std::vector<Web> WebBuilder::buildWebs(const std::vector<LiveRange>& ranges) {
         groups[findRoot(parent, i)].push_back(i);
     }
 
-    // Build one Web per group. Sort the group by (varName, defLine) for deterministic output.
+    // Build one Web per group. Sort by (varName, earliest line) for deterministic IDs.
     std::vector<Web> webs;
     webs.reserve(groups.size());
 
@@ -71,23 +71,23 @@ std::vector<Web> WebBuilder::buildWebs(const std::vector<LiveRange>& ranges) {
         Web w;
         w.id = -1;                             // assigned after sorting
         w.varName = ranges[members.front()].varName;
-        w.defLine = ranges[members.front()].defLine;
-        w.useLine = ranges[members.front()].useLine;
 
         for (int idx : members) {
             const auto& r = ranges[idx];
             w.lines.insert(r.lines.begin(), r.lines.end());
-            if (r.defLine < w.defLine) w.defLine = r.defLine;
-            if (r.useLine > w.useLine) w.useLine = r.useLine;
+            w.defLines.insert(r.defLines.begin(), r.defLines.end());
+            w.useLines.insert(r.useLines.begin(), r.useLines.end());
             w.ranges.push_back(r);
         }
         webs.push_back(std::move(w));
     }
 
-    // Deterministic ordering: by varName asc, then defLine asc.
+    // Deterministic ordering: by varName asc, then earliest line asc.
     std::sort(webs.begin(), webs.end(), [](const Web& a, const Web& b) {
         if (a.varName != b.varName) return a.varName < b.varName;
-        return a.defLine < b.defLine;
+        int aFirst = a.lines.empty() ? 0 : *a.lines.begin();
+        int bFirst = b.lines.empty() ? 0 : *b.lines.begin();
+        return aFirst < bFirst;
     });
 
     // Assign sequential IDs.

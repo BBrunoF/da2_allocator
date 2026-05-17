@@ -42,14 +42,19 @@
 #include <vector>
 #include <algorithm>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 // ─────────────────────────────────────────────
 // Output formatter
 // ─────────────────────────────────────────────
 
 /**
- * @brief Format a single live range as "n1+,n2,...,nk-".
+ * @brief Format a single live range as "n1[+|-],n2,...,nk[+|-]".
  *
- * The '+' marker is placed on the range's defLine, the '-' on useLine.
+ * '+' is appended to every line in @c r.defLines and '-' to every line
+ * in @c r.useLines. A line that is both def and use prints as @c "n+-".
  * Lines are output in ascending order.
  */
 static std::string formatRange(const LiveRange& r) {
@@ -60,8 +65,8 @@ static std::string formatRange(const LiveRange& r) {
     for (size_t i = 0; i < sorted.size(); ++i) {
         if (i > 0) oss << ",";
         oss << sorted[i];
-        if (sorted[i] == r.defLine) oss << "+";
-        if (sorted[i] == r.useLine) oss << "-";
+        if (r.defLines.count(sorted[i])) oss << "+";
+        if (r.useLines.count(sorted[i])) oss << "-";
     }
     return oss.str();
 }
@@ -373,6 +378,13 @@ static int runInteractive() {
  *   - Batch:        @c myProg -b ranges.txt registers.txt output.txt
  */
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    // The interactive menu and summary use UTF-8 box-drawing characters.
+    // Windows consoles default to the OEM code page (e.g. CP437/CP1252) and
+    // render those bytes as mojibake — switch the console to UTF-8.
+    SetConsoleOutputCP(CP_UTF8);
+#endif
+
     if (argc == 5 && std::string(argv[1]) == "-b") {
         return runPipeline(argv[2], argv[3], argv[4]);
     }

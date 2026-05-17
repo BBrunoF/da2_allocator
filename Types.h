@@ -22,24 +22,26 @@
  * @brief One live range for a variable, as parsed from the input file.
  *
  * A live range is a set of program lines over which a variable's value
- * is needed. It starts at a definition (write, marked with '+') and ends
- * at a last use (read, marked with '-'). The lines in between are
- * intermediate program points where the value is still live.
+ * is needed. Lines carrying a '+' marker are definitions (LHS writes);
+ * lines carrying a '-' marker are uses (RHS reads, typically last-use).
  *
- * Example input line:  i: 9+,10,11,12-
- *   varName  = "i"
- *   lines    = {9, 10, 11, 12}
- *   defLine  = 9
- *   useLine  = 12
+ * Multiple def or use markers may appear in a single input line — this
+ * happens whenever a variable has several defs or several possible
+ * last-uses (e.g. control-flow joins). A segment with no markers at all
+ * is a continuation that connects to other segments of the same variable
+ * via shared program lines.
  *
- * Note: lines are NOT always contiguous — a range like 20+,11,12-
- * is valid (loop back-edge). The set handles this correctly.
+ * Example input lines:
+ *   i: 9+,10,11,12-          → lines={9,10,11,12} defs={9}    uses={12}
+ *   i: 1+,2,3,4,5,6-,9-,12-  → lines={1..6,9,12}  defs={1}    uses={6,9,12}
+ *   x: 7,8                   → lines={7,8}        defs={}     uses={}     (continuation)
+ *   res: 9+-                 → lines={9}          defs={9}    uses={9}
  */
 struct LiveRange {
-    std::string varName;   ///< Variable name (e.g. "i", "sum", "t0")
-    std::set<int> lines;   ///< All program lines where this range is alive
-    int defLine;           ///< Line where variable is defined (the '+' line)
-    int useLine;           ///< Line of last use (the '-' line)
+    std::string varName;       ///< Variable name (e.g. "i", "sum", "t0")
+    std::set<int> lines;       ///< All program lines where this range is alive
+    std::set<int> defLines;    ///< Lines marked with '+' (definitions)
+    std::set<int> useLines;    ///< Lines marked with '-' (uses)
 };
 
 // ─────────────────────────────────────────────
@@ -60,8 +62,8 @@ struct Web {
     int id;                          ///< Unique web ID (0-indexed, used as graph node)
     std::string varName;             ///< Variable this web belongs to
     std::set<int> lines;             ///< Union of all constituent live range lines
-    int defLine;                     ///< Earliest definition line across all ranges
-    int useLine;                     ///< Latest use line across all ranges
+    std::set<int> defLines;          ///< Union of all constituent ranges' '+' lines
+    std::set<int> useLines;          ///< Union of all constituent ranges' '-' lines
     std::vector<LiveRange> ranges;   ///< Original constituent live ranges (for output formatting)
 
     /**
@@ -75,22 +77,21 @@ struct Web {
      * @brief Returns true if this web interferes with another web.
      *
      * Two webs interfere if they are co-alive at any program point,
-     * with the exception: if one starts (def) at line X and the other
-     * ends (use) at line X, they do NOT interfere — the register is
-     * freed by the use before the def needs it.
+     * with one exception (spec section 2.5): at a shared line L, if one
+     * web has a def at L AND the other has a use at L, they do NOT
+     * interfere — the use frees the register before the def needs it.
      *
-     * @param other The other web to check interference with.
+     * Crucially, this check uses *all* def and use points across every
+     * constituent range, not just the boundaries of the merged web.
      */
     bool interferesWith(const Web& other) const {
         for (int line : lines) {
-            if (other.lines.count(line)) {
-                // Def-use subtlety: if THIS web starts at this line (def)
-                // and OTHER web ends at this line (use) — no interference.
-                if (line == defLine && line == other.useLine) continue;
-                // Symmetric: if OTHER web starts here and THIS ends here — no interference.
-                if (line == other.defLine && line == useLine) continue;
-                return true;
-            }
+            if (!other.lines.count(line)) continue;
+            // Def-use exception: this defines AND other uses at this line.
+            if (defLines.count(line) && other.useLines.count(line)) continue;
+            // Symmetric.
+            if (other.defLines.count(line) && useLines.count(line)) continue;
+            return true;
         }
         return false;
     }

@@ -42,10 +42,12 @@ std::vector<std::string> Parser::split(const std::string& s, char delim) {
 LiveRange Parser::parseRangeBody(const std::string& varName, const std::string& body) {
     LiveRange lr;
     lr.varName = varName;
-    lr.defLine = -1;
-    lr.useLine = -1;
 
-    // Split on comma: each token is a line number, possibly with '+' or '-' suffix.
+    // Split on comma. Each token is a line number with zero or more
+    // trailing '+' / '-' markers (e.g. "9", "9+", "12-", "9+-", "9-+").
+    // A whole range body may carry multiple defs and/or uses, and a
+    // body with no markers at all is a valid continuation segment that
+    // links to other segments of the same variable via shared lines.
     std::vector<std::string> tokens = split(body, ',');
     if (tokens.empty()) {
         throw ParseError("empty range body for variable '" + varName + "'");
@@ -57,20 +59,13 @@ LiveRange Parser::parseRangeBody(const std::string& varName, const std::string& 
             throw ParseError("empty token in range for '" + varName + "'");
         }
 
+        // Strip every trailing '+' or '-' marker, in any order/count.
         bool isDef = false;
         bool isUse = false;
-
-        // Handle the compact single-line form "9+-"
-        if (tok.size() >= 2 && tok.back() == '-' && tok[tok.size() - 2] == '+') {
-            isDef = true;
-            isUse = true;
-            tok = tok.substr(0, tok.size() - 2);
-        } else if (tok.back() == '+') {
-            isDef = true;
-            tok = tok.substr(0, tok.size() - 1);
-        } else if (tok.back() == '-') {
-            isUse = true;
-            tok = tok.substr(0, tok.size() - 1);
+        while (!tok.empty() && (tok.back() == '+' || tok.back() == '-')) {
+            if (tok.back() == '+') isDef = true;
+            else                   isUse = true;
+            tok.pop_back();
         }
 
         // What remains must be a positive integer.
@@ -81,27 +76,10 @@ LiveRange Parser::parseRangeBody(const std::string& varName, const std::string& 
 
         int line = std::stoi(tok);
         lr.lines.insert(line);
-
-        if (isDef) {
-            if (lr.defLine != -1) {
-                throw ParseError("multiple '+' markers in range for '" + varName + "'");
-            }
-            lr.defLine = line;
-        }
-        if (isUse) {
-            if (lr.useLine != -1) {
-                throw ParseError("multiple '-' markers in range for '" + varName + "'");
-            }
-            lr.useLine = line;
-        }
+        if (isDef) lr.defLines.insert(line);
+        if (isUse) lr.useLines.insert(line);
     }
 
-    if (lr.defLine == -1) {
-        throw ParseError("no '+' marker in range for '" + varName + "'");
-    }
-    if (lr.useLine == -1) {
-        throw ParseError("no '-' marker in range for '" + varName + "'");
-    }
     return lr;
 }
 
